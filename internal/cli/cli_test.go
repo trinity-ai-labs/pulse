@@ -129,6 +129,8 @@ func TestUsageErrors(t *testing.T) {
 		"unknown flag":  {"--bogus", f},
 		"concurrency 0": {"--concurrency", "0", f},
 		"bad timeout":   {"--timeout", "nope", f},
+		"zero timeout":  {"--timeout", "0", f},
+		"neg timeout":   {"--timeout", "-1s", f},
 		"comment only":  {writeList(t, "# only\n\n")},
 	}
 	for name, args := range cases {
