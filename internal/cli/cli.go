@@ -11,8 +11,10 @@ import (
 	"os"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/trinity-ai-labs/pulse/internal/check"
 	"github.com/trinity-ai-labs/pulse/internal/urllist"
@@ -120,6 +122,29 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// escapeCell makes control characters visible so a URL cannot move the
+// cursor or break the columns of the table.
+func escapeCell(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case !unicode.IsControl(r):
+			b.WriteRune(r)
+		case r < 0x80:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
+
 func writeTable(w io.Writer, results []check.Result) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	var first error
@@ -139,7 +164,7 @@ func writeTable(w io.Writer, results []check.Result) error {
 		if r.OK {
 			verdict = "OK"
 		}
-		keep(fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.URL, status, latency, verdict))
+		keep(fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", escapeCell(r.URL), status, latency, verdict))
 	}
 	if err := tw.Flush(); first == nil {
 		first = err

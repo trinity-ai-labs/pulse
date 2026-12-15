@@ -33,7 +33,7 @@ The input has one URL per line. Blank lines and lines starting with `#` are igno
 
 ## Behaviour
 
-Each URL is fetched with a `GET`. Up to 10 redirects are followed. A URL is OK when the final response is a 2xx. Latency is the time until the final response arrives. A URL that fails before getting a response has the error `redirects`, `timeout`, `dns`, `tls`, `refused`, `read`, or a generic `error`. A body that fails to read (or times out mid-body) fails the URL with `read` (or `timeout`).
+Each URL is fetched with a `GET`. Up to 10 redirects are followed. A URL is OK when the final response is a 2xx. Latency is the time until the final response arrives. A URL that fails before getting a response has the error `redirects`, `timeout`, `dns`, `tls`, `refused`, `reset`, `eof`, `bad redirect`, `unsupported scheme` (on a redirect), `read`, or a generic `error`. A body that fails to read (or times out mid-body) fails the URL with `read` (or `timeout`). Control characters in a URL are shown escaped in the table (for example `\t`) and kept as-is in JSON.
 
 ## Output
 
