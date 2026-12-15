@@ -52,6 +52,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if fs.NArg() == 0 {
 			break
 		}
+		if i := len(rest) - fs.NArg(); i > 0 && rest[i-1] == "--" {
+			// After a "--" terminator everything is positional.
+			positionals = append(positionals, fs.Args()...)
+			break
+		}
 		positionals = append(positionals, fs.Arg(0))
 		rest = fs.Args()[1:]
 	}
