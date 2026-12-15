@@ -27,7 +27,8 @@ func version() string {
 }
 
 // Run executes pulse and returns the process exit code: 0 all URLs healthy,
-// 1 at least one failed, 2 bad usage or unreadable input.
+// 1 at least one failed, 2 bad usage, unreadable input or output that could
+// not be written.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pulse", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -102,10 +103,14 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		UserAgent:   "pulse/" + version(),
 	})
 
+	var werr error
 	if *asJSON {
-		writeJSON(stdout, results)
+		werr = writeJSON(stdout, results)
 	} else {
-		writeTable(stdout, results)
+		werr = writeTable(stdout, results)
+	}
+	if werr != nil {
+		return fail("writing output: %v", werr)
 	}
 	for _, r := range results {
 		if !r.OK {
@@ -115,9 +120,15 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func writeTable(w io.Writer, results []check.Result) {
+func writeTable(w io.Writer, results []check.Result) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "URL\tSTATUS\tLATENCY\tRESULT")
+	var first error
+	keep := func(_ int, err error) {
+		if first == nil {
+			first = err
+		}
+	}
+	keep(fmt.Fprintln(tw, "URL\tSTATUS\tLATENCY\tRESULT"))
 	for _, r := range results {
 		status, latency := r.Err, "-"
 		if r.Status != 0 {
@@ -128,9 +139,12 @@ func writeTable(w io.Writer, results []check.Result) {
 		if r.OK {
 			verdict = "OK"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.URL, status, latency, verdict)
+		keep(fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.URL, status, latency, verdict))
 	}
-	tw.Flush()
+	if err := tw.Flush(); first == nil {
+		first = err
+	}
+	return first
 }
 
 type jsonResult struct {
@@ -142,7 +156,7 @@ type jsonResult struct {
 	Error     string `json:"error"`
 }
 
-func writeJSON(w io.Writer, results []check.Result) {
+func writeJSON(w io.Writer, results []check.Result) error {
 	out := make([]jsonResult, 0, len(results))
 	for _, r := range results {
 		jr := jsonResult{URL: r.URL, FinalURL: r.FinalURL, Status: r.Status, OK: r.OK, Error: r.Err}
@@ -151,5 +165,5 @@ func writeJSON(w io.Writer, results []check.Result) {
 		}
 		out = append(out, jr)
 	}
-	json.NewEncoder(w).Encode(out)
+	return json.NewEncoder(w).Encode(out)
 }
