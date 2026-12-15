@@ -283,3 +283,46 @@ func TestVersionAndUserAgent(t *testing.T) {
 		t.Fatalf("ua %v want %s", ua.Load(), want)
 	}
 }
+
+// Guards the terminal: a control character in a URL must never reach the
+// table raw, while JSON keeps the original bytes.
+func TestTableEscapesControlChars(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ok.Close()
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		c.Close()
+	}))
+	defer cut.Close()
+	tab, esc := "foo\tbar baz", "a\x1bb"
+	f := writeList(t, strings.Join([]string{tab, esc, ok.URL, cut.URL}, "\n")+"\n")
+
+	_, out, _ := run(t, "", f)
+	for _, b := range []byte(out) {
+		if (b < 0x20 && b != '\n') || b == 0x7f {
+			t.Fatalf("raw control byte %#x in table:\n%q", b, out)
+		}
+	}
+	lines := tableLines(out)
+	if !strings.HasPrefix(lines[1], `foo\tbar baz`) || !strings.HasPrefix(lines[2], `a\x1bb`) {
+		t.Fatalf("cells not escaped:\n%s", out)
+	}
+	off := strings.Index(lines[0], "STATUS")
+	for _, l := range lines[1:] {
+		if len(l) <= off || l[off-1] != ' ' || l[off] == ' ' {
+			t.Errorf("STATUS column misaligned in %q", l)
+		}
+	}
+	if !strings.Contains(lines[4], "eof") {
+		t.Errorf("eof reason missing: %q", lines[4])
+	}
+
+	_, js, _ := run(t, "", f, "--json")
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(js), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows[0]["url"] != tab || rows[1]["url"] != esc || rows[3]["error"] != "eof" {
+		t.Errorf("json rows: %v", rows)
+	}
+}
