@@ -1,0 +1,10 @@
+{
+  "domains": [],
+  "rules": [],
+  "spine": [],
+  "commands": {
+    "scoped": "go test {folders}",
+    "full": "go test ./...",
+    "check": "sh -c 'go vet ./... && test -z \"$(gofmt -l .)\"'"
+  }
+}
