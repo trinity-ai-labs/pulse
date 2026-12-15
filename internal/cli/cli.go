@@ -69,6 +69,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "pulse: "+format+"\n", a...)
 		return 2
 	}
+	if *timeout <= 0 {
+		return fail("--timeout must be positive")
+	}
 	if *concurrency < 1 {
 		return fail("--concurrency must be at least 1")
 	}
