@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -209,10 +210,55 @@ func TestClassify(t *testing.T) {
 		"tls":     {&url.Error{Err: x509.UnknownAuthorityError{}}, "tls"},
 		"refused": {&url.Error{Err: &net.OpError{Err: syscall.ECONNREFUSED}}, "refused"},
 		"other":   {fmt.Errorf("boom"), "error"},
+		"reset":   {&url.Error{Err: &net.OpError{Err: syscall.ECONNRESET}}, "reset"},
+		"eof":     {&url.Error{Err: io.EOF}, "eof"},
+		"badloc":  {fmt.Errorf("failed to parse Location header %q", "x"), "bad redirect"},
+		"scheme":  {fmt.Errorf(`unsupported protocol scheme "ftp"`), "unsupported scheme"},
 	}
 	for name, c := range cases {
 		if got := classify(c.err); got != c.want {
 			t.Errorf("%s: got %q want %q", name, got, c.want)
+		}
+	}
+}
+
+// Guards the reasons for transport failures that would otherwise read "error".
+func TestTransportReasons(t *testing.T) {
+	cut := func(linger bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			if tc, ok := c.(*net.TCPConn); ok && linger {
+				tc.SetLinger(0)
+			}
+			c.Close()
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/eof", cut(false))
+	mux.HandleFunc("/reset", cut(true))
+	mux.HandleFunc("/badloc", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://[::1")
+		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("/ftp", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "ftp://example.invalid/", http.StatusFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for path, want := range map[string][]string{
+		"/eof": {"eof"}, "/reset": {"reset", "eof"},
+		"/badloc": {"bad redirect"}, "/ftp": {"unsupported scheme"},
+	} {
+		res := Run(context.Background(), entries(srv.URL+path), Options{Timeout: 5 * time.Second, Concurrency: 1})
+		ok := false
+		for _, w := range want {
+			ok = ok || res[0].Err == w
+		}
+		if !ok {
+			t.Errorf("%s: got %q want one of %v", path, res[0].Err, want)
 		}
 	}
 }
