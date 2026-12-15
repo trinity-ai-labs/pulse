@@ -19,7 +19,7 @@ pulse - < urls.txt
 
 Exactly one input is required: a file, or `-` for stdin. Flags may come before or after it.
 
-The input has one URL per line. Blank lines and lines starting with `#` are ignored. A malformed line is reported as a failure with the error `invalid url`.
+The input has one URL per line. Blank lines and lines starting with `#` are ignored. A malformed line is reported as a failure with the error `invalid url`, and a URL whose scheme is not http or https is reported as a failure with the error `unsupported scheme` (no request is made).
 
 ## Flags
 
