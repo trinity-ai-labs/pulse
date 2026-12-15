@@ -33,16 +33,16 @@ The input has one URL per line. Blank lines and lines starting with `#` are igno
 
 ## Behaviour
 
-Each URL is fetched with a `GET`. Up to 10 redirects are followed. A URL is OK when the final response is a 2xx. Latency is the time until the final response arrives. A URL that fails before getting a response has the error `redirects`, `timeout`, `dns`, `tls`, `refused`, or a generic `error`.
+Each URL is fetched with a `GET`. Up to 10 redirects are followed. A URL is OK when the final response is a 2xx. Latency is the time until the final response arrives. A URL that fails before getting a response has the error `redirects`, `timeout`, `dns`, `tls`, `refused`, `read`, or a generic `error`. A body that fails to read (or times out mid-body) fails the URL with `read` (or `timeout`).
 
 ## Output
 
 ```
-URL                        STATUS   LATENCY  RESULT
-https://example.com        200      84ms     OK
-https://example.com/broken 503      121ms    FAIL
-https://slow.example.com   timeout  -        FAIL
-not a url                  invalid url  -    FAIL
+URL                         STATUS       LATENCY  RESULT
+https://example.com         200          84ms     OK
+https://example.com/broken  503          121ms    FAIL
+https://slow.example.com    timeout      -        FAIL
+not a url                   invalid url  -        FAIL
 ```
 
 When a URL has no status, the STATUS column shows the error and LATENCY shows `-`.
@@ -76,7 +76,7 @@ With `--json`, the output is one array of objects:
 | --- | --- |
 | 0 | Every URL is OK |
 | 1 | At least one URL failed |
-| 2 | Bad usage, unreadable file, or no URLs |
+| 2 | Bad usage, unreadable file, no URLs, or output could not be written |
 
 ## CI example
 

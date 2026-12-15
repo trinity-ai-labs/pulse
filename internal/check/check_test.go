@@ -102,6 +102,46 @@ func TestTimeouts(t *testing.T) {
 	}
 }
 
+// Guards that a body that fails mid-read fails the URL instead of reading as
+// healthy, and that a body past the drain cap still counts as OK.
+func TestBodyReadFailures(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/truncated", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.Write(make([]byte, 10))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	})
+	mux.HandleFunc("/stalled", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	})
+	mux.HandleFunc("/large", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(make([]byte, maxDrainBytes*2))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	if r := one(t, srv.URL+"/truncated", opts()); r.OK || r.Status != 0 || r.Err != "read" || r.FinalURL != "" {
+		t.Fatalf("truncated: %+v", r)
+	}
+	o := opts()
+	o.Timeout = 100 * time.Millisecond
+	if r := one(t, srv.URL+"/stalled", o); r.OK || r.Status != 0 || r.Err != "timeout" {
+		t.Fatalf("stalled: %+v", r)
+	}
+	if r := one(t, srv.URL+"/large", opts()); !r.OK || r.Status != 200 || r.Err != "" {
+		t.Fatalf("large: %+v", r)
+	}
+}
+
 // Guards input-order output, the concurrency cap, and the User-Agent.
 func TestOrderConcurrencyUserAgent(t *testing.T) {
 	var cur, max atomic.Int32

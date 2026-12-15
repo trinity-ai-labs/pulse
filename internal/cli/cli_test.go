@@ -3,15 +3,19 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/trinity-ai-labs/pulse/internal/check"
 )
 
 type failReader struct{ t *testing.T }
@@ -56,25 +60,120 @@ func TestExitCodesAndStdin(t *testing.T) {
 	}
 }
 
-func TestFlagOrderAndTable(t *testing.T) {
+var colSplit = regexp.MustCompile(`\s{2,}`)
+
+func cols(line string) []string { return colSplit.Split(strings.TrimSpace(line), -1) }
+
+func tableLines(out string) []string { return strings.Split(strings.TrimRight(out, "\n"), "\n") }
+
+func TestTableHeader(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
-	f := writeList(t, srv.URL+"\n")
+	_, out, _ := run(t, "", writeList(t, srv.URL+"\n"))
+	got := cols(tableLines(out)[0])
+	want := []string{"URL", "STATUS", "LATENCY", "RESULT"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("header %q", got)
+	}
+}
+
+func TestFlagOrderAndTable(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ok.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer bad.Close()
+	urls := []string{ok.URL, bad.URL, "not a url"}
+	f := writeList(t, strings.Join(urls, "\n")+"\n")
+
 	c1, o1, _ := run(t, "", f, "--json")
 	c2, o2, _ := run(t, "", "--json", f)
-	if c1 != c2 || c1 != 0 {
+	if c1 != c2 || c1 != 1 {
 		t.Fatalf("codes %d %d", c1, c2)
 	}
 	var a, b []map[string]any
-	json.Unmarshal([]byte(o1), &a)
-	json.Unmarshal([]byte(o2), &b)
-	if len(a) != 1 || len(b) != 1 {
+	if err := json.Unmarshal([]byte(o1), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(o2), &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != len(urls) || len(b) != len(urls) {
 		t.Fatalf("%s %s", o1, o2)
 	}
-	delete(a[0], "latency_ms")
-	delete(b[0], "latency_ms")
-	if a[0]["url"] != b[0]["url"] || len(a[0]) != 5 {
-		t.Fatalf("%v %v", a, b)
+	for i := range a {
+		if a[i]["url"] != urls[i] || b[i]["url"] != urls[i] {
+			t.Fatalf("order %d: %v %v", i, a[i], b[i])
+		}
+		for _, m := range []map[string]any{a[i], b[i]} {
+			if _, ok := m["latency_ms"].(float64); !ok {
+				t.Fatalf("latency_ms missing or not a number: %v", m)
+			}
+			delete(m, "latency_ms")
+		}
+		if !reflect.DeepEqual(a[i], b[i]) {
+			t.Fatalf("row %d: %v vs %v", i, a[i], b[i])
+		}
+	}
+
+	_, t1, _ := run(t, "", f, "--timeout", "5s")
+	_, t2, _ := run(t, "", "--timeout", "5s", f)
+	l1, l2 := tableLines(t1), tableLines(t2)
+	if len(l1) != len(urls)+1 || len(l2) != len(l1) {
+		t.Fatalf("rows:\n%s\n%s", t1, t2)
+	}
+	for i := range l1 {
+		c1, c2 := cols(l1[i]), cols(l2[i])
+		if len(c1) != 4 || len(c2) != 4 {
+			t.Fatalf("row %d: %q %q", i, c1, c2)
+		}
+		for _, k := range []int{0, 1, 3} {
+			if c1[k] != c2[k] {
+				t.Fatalf("row %d col %d: %q vs %q", i, k, c1[k], c2[k])
+			}
+		}
+	}
+}
+
+// Guards the README's sample output against drifting from the real table.
+func TestReadmeOutputBlock(t *testing.T) {
+	rows := []check.Result{
+		{URL: "https://example.com", Status: 200, Latency: 84 * time.Millisecond, OK: true},
+		{URL: "https://example.com/broken", Status: 503, Latency: 121 * time.Millisecond},
+		{URL: "https://slow.example.com", Err: "timeout"},
+		{URL: "not a url", Err: "invalid url"},
+	}
+	var buf bytes.Buffer
+	if err := writeTable(&buf, rows); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("(?s)## Output\n\n```\n(.*?)```").FindSubmatch(b)
+	if m == nil {
+		t.Fatal("no fenced block under ## Output")
+	}
+	if string(m[1]) != buf.String() {
+		t.Fatalf("README block differs; rendered output:\n%s", buf.String())
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// Guards that an unwritable stdout exits 2 with one stderr line, not 0 or 1.
+func TestWriteFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	f := writeList(t, srv.URL+"\n")
+	for name, args := range map[string][]string{"table": {f}, "json": {"--json", f}} {
+		var errb bytes.Buffer
+		code := Run(args, strings.NewReader(""), failWriter{}, &errb)
+		if code != 2 || errb.Len() == 0 || strings.Count(errb.String(), "\n") != 1 {
+			t.Errorf("%s: code %d stderr %q", name, code, errb.String())
+		}
 	}
 }
 
@@ -115,8 +214,9 @@ func TestTimeoutRow(t *testing.T) {
 	}))
 	defer srv.Close()
 	c, out, _ := run(t, "", "--timeout", "50ms", writeList(t, srv.URL+"\n"))
-	if c != 1 || !strings.Contains(out, "timeout") || !strings.Contains(out, "FAIL") {
-		t.Fatalf("%d %s", c, out)
+	row := cols(tableLines(out)[1])
+	if c != 1 || len(row) != 4 || row[1] != "timeout" || row[2] != "-" || row[3] != "FAIL" {
+		t.Fatalf("%d %q", c, row)
 	}
 }
 
