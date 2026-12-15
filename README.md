@@ -1,16 +1,101 @@
 # pulse
 
-A Go CLI that checks whether a list of URLs is reachable.
+A small Go CLI that reads a list of URLs, checks each one concurrently, and reports whether it is reachable. It prints a table or JSON and sets its exit code so it drops straight into scripts and CI.
 
-    pulse [flags] <urls-file | ->
+## Install
 
-Flags: `--json` (JSON array output), `--timeout` (per-request, default 5s), `--concurrency` (default 10), `--version`. Flags may come before or after the file; `-` reads stdin.
+Needs Go 1.27 or newer.
 
-Exit codes: 0 all URLs healthy, 1 at least one failed, 2 bad usage or unreadable input.
+```sh
+go install github.com/trinity-ai-labs/pulse@latest
+```
 
-Example (run): `pulse urls.txt` with an unreachable URL prints
+## Usage
 
-    URL                 STATUS   LATENCY  RESULT
-    http://127.0.0.1:1  refused  -        FAIL
+```sh
+pulse urls.txt
+pulse - < urls.txt
+```
 
-and exits 1. With `--json` each result has `url`, `final_url`, `status`, `latency_ms`, `ok`, `error`.
+Exactly one input is required: a file, or `-` for stdin. Flags may come before or after it.
+
+The input has one URL per line. Blank lines and lines starting with `#` are ignored. A malformed line is reported as a failure with the error `invalid url`.
+
+## Flags
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--json` | off | Print a JSON array instead of a table |
+| `--timeout` | `5s` | Time limit for each URL, covering its whole redirect chain |
+| `--concurrency` | `10` | Number of URLs checked at once (must be 1 or more) |
+| `--version` | | Print the version and exit |
+| `-h`, `--help` | | Print usage and exit 0 |
+
+## Behaviour
+
+Each URL is fetched with a `GET`. Up to 10 redirects are followed. A URL is OK when the final response is a 2xx. Latency is the time until the final response arrives. A URL that fails before getting a response has the error `redirects`, `timeout`, `dns`, `tls`, `refused`, or a generic `error`.
+
+## Output
+
+```
+URL                        STATUS   LATENCY  RESULT
+https://example.com        200      84ms     OK
+https://example.com/broken 503      121ms    FAIL
+https://slow.example.com   timeout  -        FAIL
+not a url                  invalid url  -    FAIL
+```
+
+When a URL has no status, the STATUS column shows the error and LATENCY shows `-`.
+
+With `--json`, the output is one array of objects:
+
+```json
+[
+  {
+    "url": "https://example.com",
+    "final_url": "https://example.com/",
+    "status": 200,
+    "latency_ms": 84,
+    "ok": true,
+    "error": ""
+  },
+  {
+    "url": "https://slow.example.com",
+    "final_url": "",
+    "status": 0,
+    "latency_ms": 0,
+    "ok": false,
+    "error": "timeout"
+  }
+]
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Every URL is OK |
+| 1 | At least one URL failed |
+| 2 | Bad usage, unreadable file, or no URLs |
+
+## CI example
+
+```sh
+pulse urls.txt || exit 1
+```
+
+```sh
+if ! pulse --timeout 10s urls.txt; then
+  echo "some URLs are down"
+fi
+```
+
+To inspect failures with `jq`:
+
+```sh
+pulse --json urls.txt | jq '.[] | select(.ok | not)'
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
