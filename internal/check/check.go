@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -134,6 +135,16 @@ func classify(err error) string {
 		return "tls"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	// net/http builds the next two with fmt.Errorf, so there is no typed
+	// error to match and the text is all that identifies them.
+	case strings.Contains(err.Error(), "failed to parse Location header"):
+		return "bad redirect"
+	case strings.Contains(err.Error(), "unsupported protocol scheme"):
+		return "unsupported scheme"
 	}
 	return "error"
 }
