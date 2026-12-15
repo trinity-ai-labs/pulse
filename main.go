@@ -1,16 +1,11 @@
 package main
 
 import (
-	"fmt"
-	"io"
 	"os"
+
+	"github.com/trinity-ai-labs/pulse/internal/cli"
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
-}
-
-func run(args []string, stdout, stderr io.Writer) int {
-	fmt.Fprintln(stderr, "usage: pulse [flags] <urls-file>")
-	return 0
+	os.Exit(cli.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

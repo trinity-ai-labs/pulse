@@ -1,6 +1,6 @@
 # pulse
 
-pulse is a Go CLI (module `github.com/trinity-ai-labs/pulse`) that checks whether a list of URLs is reachable. The core packages exist; `main.go` only prints a usage line.
+pulse is a Go CLI (module `github.com/trinity-ai-labs/pulse`) that checks whether a list of URLs is reachable. The core packages exist; `main.go` calls the CLI.
 
 ## Rules
 
@@ -10,6 +10,7 @@ pulse is a Go CLI (module `github.com/trinity-ai-labs/pulse`) that checks whethe
 
 - [URL list parsing](tech-guide/core/urllist.md)
 - [Concurrent checking](tech-guide/core/check.md)
+- [Command line](tech-guide/core/cli.md)
 
 ## CI
 
