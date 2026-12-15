@@ -45,7 +45,7 @@ func Run(ctx context.Context, entries []urllist.Entry, opt Options) []Result {
 	}
 	client := &http.Client{
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
+			if len(via) > maxRedirects {
 				return errTooManyRedirects
 			}
 			return nil
