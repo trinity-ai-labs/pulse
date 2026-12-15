@@ -1,0 +1,185 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type failReader struct{ t *testing.T }
+
+func (f failReader) Read([]byte) (int, error) { f.t.Fatal("stdin read"); return 0, nil }
+
+func run(t *testing.T, stdin string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := Run(args, strings.NewReader(stdin), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func writeList(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "urls.txt")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestExitCodesAndStdin(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ok.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer bad.Close()
+
+	if c, _, _ := run(t, "", writeList(t, ok.URL+"\n")); c != 0 {
+		t.Fatalf("200 exit %d", c)
+	}
+	if c, _, _ := run(t, "", writeList(t, bad.URL+"\n")); c != 1 {
+		t.Fatalf("500 exit %d", c)
+	}
+	c, out, _ := run(t, "# c\n\n"+ok.URL+"\nnot a url\n", "-")
+	if c != 1 {
+		t.Fatalf("malformed exit %d", c)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 || !strings.HasSuffix(lines[1], "OK") || !strings.HasSuffix(lines[2], "FAIL") {
+		t.Fatalf("table:\n%s", out)
+	}
+}
+
+func TestFlagOrderAndTable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	f := writeList(t, srv.URL+"\n")
+	c1, o1, _ := run(t, "", f, "--json")
+	c2, o2, _ := run(t, "", "--json", f)
+	if c1 != c2 || c1 != 0 {
+		t.Fatalf("codes %d %d", c1, c2)
+	}
+	var a, b []map[string]any
+	json.Unmarshal([]byte(o1), &a)
+	json.Unmarshal([]byte(o2), &b)
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("%s %s", o1, o2)
+	}
+	delete(a[0], "latency_ms")
+	delete(b[0], "latency_ms")
+	if a[0]["url"] != b[0]["url"] || len(a[0]) != 5 {
+		t.Fatalf("%v %v", a, b)
+	}
+}
+
+func TestJSONShapeRedirect(t *testing.T) {
+	var target *httptest.Server
+	target = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redir.Close()
+	_, out, _ := run(t, "", "--json", writeList(t, redir.URL+"\nbogus\n"))
+	var got []map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 2 {
+		t.Fatalf("%v %s", err, out)
+	}
+	for _, o := range got {
+		if len(o) != 6 {
+			t.Fatalf("keys: %v", o)
+		}
+		for _, k := range []string{"url", "final_url", "status", "latency_ms", "ok", "error"} {
+			if _, ok := o[k]; !ok {
+				t.Fatalf("missing %s", k)
+			}
+		}
+	}
+	if got[0]["url"] != redir.URL || got[0]["final_url"] != target.URL {
+		t.Fatalf("redirect: %v", got[0])
+	}
+}
+
+func TestTimeoutRow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	c, out, _ := run(t, "", "--timeout", "50ms", writeList(t, srv.URL+"\n"))
+	if c != 1 || !strings.Contains(out, "timeout") || !strings.Contains(out, "FAIL") {
+		t.Fatalf("%d %s", c, out)
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	f := writeList(t, "http://127.0.0.1:1\n")
+	cases := map[string][]string{
+		"missing file":  {filepath.Join(t.TempDir(), "nope")},
+		"no positional": {},
+		"two":           {f, f},
+		"unknown flag":  {"--bogus", f},
+		"concurrency 0": {"--concurrency", "0", f},
+		"bad timeout":   {"--timeout", "nope", f},
+		"zero timeout":  {"--timeout", "0", f},
+		"neg timeout":   {"--timeout", "-1s", f},
+		"comment only":  {writeList(t, "# only\n\n")},
+	}
+	for name, args := range cases {
+		c, out, errs := run(t, "", args...)
+		if c != 2 || out != "" || errs == "" {
+			t.Errorf("%s: code %d out %q err %q", name, c, out, errs)
+		}
+	}
+}
+
+func TestConcurrencyLimit(t *testing.T) {
+	var cur, max atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := cur.Add(1)
+		for {
+			m := max.Load()
+			if n <= m || max.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		cur.Add(-1)
+	}))
+	defer srv.Close()
+	list := strings.Repeat(srv.URL+"\n", 6)
+	if c, _, _ := run(t, "", "--concurrency", "2", writeList(t, list)); c != 0 {
+		t.Fatalf("exit %d", c)
+	}
+	if m := max.Load(); m > 2 {
+		t.Fatalf("max in flight %d", m)
+	}
+}
+
+func TestVersionAndUserAgent(t *testing.T) {
+	var out bytes.Buffer
+	if c := Run([]string{"--version"}, failReader{t}, &out, &bytes.Buffer{}); c != 0 {
+		t.Fatalf("exit %d", c)
+	}
+	if !regexp.MustCompile(`^pulse \S+\n$`).MatchString(out.String()) {
+		t.Fatalf("version %q", out.String())
+	}
+	var ua atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ua.Store(r.UserAgent())
+	}))
+	defer srv.Close()
+	run(t, "", writeList(t, srv.URL+"\n"))
+	want := "pulse/" + strings.TrimSpace(strings.TrimPrefix(out.String(), "pulse "))
+	if ua.Load() != want {
+		t.Fatalf("ua %v want %s", ua.Load(), want)
+	}
+}
