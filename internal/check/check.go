@@ -18,6 +18,11 @@ import (
 
 const maxRedirects = 10
 
+// maxDrainBytes caps how much of a response body is read. The cap is
+// deliberate: pulse checks reachability, not content, so a body larger than
+// the cap is not read past it and still counts as OK.
+const maxDrainBytes = 64 << 10
+
 var errTooManyRedirects = errors.New("too many redirects")
 
 // Options configures Run.
@@ -93,7 +98,14 @@ func checkOne(parent context.Context, client *http.Client, e urllist.Entry, opt 
 		return res
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes)); err != nil {
+		if classify(err) == "timeout" {
+			res.Err = "timeout"
+		} else {
+			res.Err = "read"
+		}
+		return res
+	}
 	res.Status = resp.StatusCode
 	res.FinalURL = resp.Request.URL.String()
 	res.OK = res.Status >= 200 && res.Status < 300
